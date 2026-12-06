@@ -1057,6 +1057,44 @@
                     </div>
                 </div>
 
+                
+
+                <details id="plan-settings" class="plan-details mb-5 bg-white rounded-2xl border border-slate-200/70">
+                    <summary class="cursor-pointer px-4 py-3 flex items-center justify-between gap-3 text-sm font-extrabold text-navy">
+                        <span class="inline-flex items-center gap-2"><i data-lucide="sliders-horizontal" class="w-4 h-4 text-terracotta"></i> Plan settings: finish date &amp; days off</span>
+                        <i data-lucide="chevron-down" class="plan-chev w-4 h-4 text-slate-400"></i>
+                    </summary>
+                    <div class="px-4 pb-4 pt-3 space-y-4 border-t border-slate-100">
+                        <div>
+                            <label for="plan-end-input" class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">I want to finish by</label>
+                            <input type="date" id="plan-end-input" onchange="planDraftSetEnd(this.value)" oninput="planDraftSetEnd(this.value)" class="px-3.5 py-2.5 rounded-xl bg-cream border border-slate-200 text-sm text-slate-700 focus:outline-none focus:border-navy">
+                        </div>
+                        <div>
+                            <p class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Regular days off (every week)</p>
+                            <div id="plan-off-weekdays" class="flex flex-wrap gap-2"></div>
+                        </div>
+                        <div>
+                            <p class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Days off in a row (work, trips, illness…)</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <input type="date" id="plan-range-from" aria-label="First day off" class="px-3 py-2 rounded-xl bg-cream border border-slate-200 text-sm text-slate-700 focus:outline-none focus:border-navy">
+                                <span class="text-xs text-slate-400">to</span>
+                                <input type="date" id="plan-range-to" aria-label="Last day off" class="px-3 py-2 rounded-xl bg-cream border border-slate-200 text-sm text-slate-700 focus:outline-none focus:border-navy">
+                                <button type="button" onclick="planDraftAddRange()" class="px-3.5 py-2 rounded-xl bg-navy-soft hover:bg-navy hover:text-white text-navy border border-navy/20 text-xs sm:text-sm font-semibold transition-all active:scale-95">Add days off</button>
+                            </div>
+                            <div id="plan-off-ranges" class="flex flex-wrap gap-2 mt-2.5"></div>
+                        </div>
+                        <p id="plan-settings-preview" class="text-xs sm:text-sm font-semibold rounded-xl px-3 py-2 bg-cream text-slate-600"></p>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="applyPlanSettings()" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy hover:bg-navy-light text-white text-xs sm:text-sm font-bold transition-all active:scale-95 shadow-xs">
+                                <i data-lucide="calendar-check" class="w-4 h-4"></i>
+                                <span>Rebuild plan</span>
+                            </button>
+                            <button type="button" onclick="planDraftReset()" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold transition-colors">Reset fields</button>
+                        </div>
+                        <p class="text-xs text-slate-400">The plan is rebuilt from today. Lessons you have completed stay completed. Days off get no tasks, and the lessons move to the other days.</p>
+                    </div>
+                </details>
+
                 <!-- Stage-by-Stage Day-by-Day Checklists -->
                 <div id="plan-stages-list" class="space-y-5">
                     <!-- Rendered dynamically -->
@@ -1685,63 +1723,113 @@
             return cap > 70 ? 4 : (cap > 45 ? 3 : 2);
         }
 
-        // Lays the pool out day by day. Mon–Fri = lesson / checkpoint, Sat = own practice, Sun = watch & relax.
-        function planLayout(pool, startIdx, totalDays, cap) {
-            const days = [];
+        // Packs the pool into "day groups": one checkpoint, or 1–N lessons of the same course/workbook
+        function planPackGroups(pool, cap) {
+            const groups = [];
             let p = 0;
-            let finishIdx = pool.length === 0 ? startIdx - 1 : -1;
-            let weekNames = [];
+            while (p < pool.length) {
+                const item = pool[p];
+                p++;
+                if (item.kind === 'cp') { groups.push({ cp: item }); continue; }
+                const units = [item];
+                let mins = planUnitMinutes(item);
+                while (p < pool.length && pool[p].kind === 'unit' && pool[p].parentId === item.parentId &&
+                       units.length < planMaxMerge(cap) && mins + planUnitMinutes(pool[p]) <= cap) {
+                    mins += planUnitMinutes(pool[p]);
+                    units.push(pool[p]);
+                    p++;
+                }
+                groups.push({ units });
+            }
+            return groups;
+        }
+
+        // Fills one day with tasks. group = { cp } | { units } | null (a free review day on a weekday).
+        // Mon–Fri = lesson / checkpoint / review, Sat = own practice, Sun = watch & relax.
+        function planFillDay(day, idx, group, ctx) {
+            const wd = planDayDate(idx).getDay();
+            const dk = planDateKey(idx);
+            const fc = label => ({ label, sourceName: 'Flashcards', key: `fc|${dk}` });
+            if (wd === 1) ctx.weekNames = [];
+
+            if (wd >= 1 && wd <= 5) {
+                if (group && group.cp) {
+                    const item = group.cp;
+                    day.tasks.push(
+                        { label: `Checkpoint: redo the 10 exercises that felt hardest in “${item.title}”`, sourceName: 'Checkpoint', key: `cp|${item.id}|1` },
+                        { label: `Checkpoint: write 8–10 sentences (or record a 1-minute voice note) using the key words and rules from “${item.title}”`, sourceName: 'Checkpoint', key: `cp|${item.id}|2` },
+                        { label: `Checkpoint: flashcards — review all “${item.title}” words until most of them feel easy`, sourceName: 'Checkpoint', key: `cp|${item.id}|3` }
+                    );
+                } else if (group && group.units) {
+                    const units = group.units;
+                    planLessonTasks(units).forEach(t => {
+                        day.tasks.push(t);
+                        const n = t.sourceName.replace(/^\d+\.\s*/, '');
+                        if (!ctx.weekNames.includes(n)) ctx.weekNames.push(n);
+                    });
+                    day.tasks.push({ label: 'Notes & words: write 3–5 key points in Notes and add 5+ new words or phrases to Vocabulary', sourceName: 'Notes & Vocab', key: `nv|${units[0].lessonId}` });
+                    day.tasks.push(fc("Flashcards: review today's due cards (5–10 min)"));
+                } else {
+                    day.tasks.push({ label: ctx.freeLabel || 'Buffer / free review: finish anything unfinished, or redo the exercises you found hardest', sourceName: 'Review', key: `free|${dk}` });
+                    day.tasks.push(fc("Flashcards: review today's due cards (5–10 min)"));
+                }
+            } else if (wd === 6) {
+                const topics = ctx.weekNames.length ? ctx.weekNames.join(', ') : "this week's lessons";
+                day.tasks.push({ label: `Your own exercises: write 5–8 gap-fill or translation sentences and a short dialogue using this week's topics (${topics})`, sourceName: 'Own practice', key: `sat-own|${dk}` });
+                day.tasks.push({ label: 'Redo the exercises you got wrong this week (about 15 min)', sourceName: 'Review', key: `sat-redo|${dk}` });
+                day.tasks.push(fc("Flashcards: review this week's new words"));
+            } else {
+                day.tasks.push({ label: 'Watch 10–15 min of a movie or series in English (English subtitles). Pause, note 3 phrases and add them to Vocabulary', sourceName: 'Watch', key: `sun-watch|${dk}` });
+                day.tasks.push(fc('Flashcards: easy review (5–10 min)'));
+            }
+        }
+
+        // Sequential layout used by the default plan: one group per weekday, the rest is buffer.
+        function planLayout(pool, startIdx, totalDays, cap) {
+            const groups = planPackGroups(pool, cap);
+            const days = [];
+            const ctx = { weekNames: [] };
+            let g = 0;
+            let finishIdx = groups.length === 0 ? startIdx - 1 : -1;
             for (let idx = startIdx; idx < totalDays; idx++) {
                 const wd = planDayDate(idx).getDay();
-                const dk = planDateKey(idx);
                 const day = { day: planDayLabel(idx), tasks: [] };
-                const fc = label => ({ label, sourceName: 'Flashcards', key: `fc|${dk}` });
-                if (wd === 1) weekNames = [];
+                const weekday = wd >= 1 && wd <= 5;
+                planFillDay(day, idx, weekday && g < groups.length ? groups[g++] : null, ctx);
+                if (weekday && finishIdx < 0 && g >= groups.length) finishIdx = idx;
+                days.push(day);
+            }
+            return { days, leftover: groups.length - g, finishIdx };
+        }
 
-                if (wd >= 1 && wd <= 5) {
-                    const item = pool[p];
-                    if (item && item.kind === 'cp') {
-                        p++;
-                        day.tasks.push(
-                            { label: `Checkpoint: redo the 10 exercises that felt hardest in “${item.title}”`, sourceName: 'Checkpoint', key: `cp|${item.id}|1` },
-                            { label: `Checkpoint: write 8–10 sentences (or record a 1-minute voice note) using the key words and rules from “${item.title}”`, sourceName: 'Checkpoint', key: `cp|${item.id}|2` },
-                            { label: `Checkpoint: flashcards — review all “${item.title}” words until most of them feel easy`, sourceName: 'Checkpoint', key: `cp|${item.id}|3` }
-                        );
-                    } else if (item) {
-                        const units = [item];
-                        let mins = planUnitMinutes(item);
-                        p++;
-                        while (p < pool.length && pool[p].kind === 'unit' && pool[p].parentId === item.parentId &&
-                               units.length < planMaxMerge(cap) && mins + planUnitMinutes(pool[p]) <= cap) {
-                            mins += planUnitMinutes(pool[p]);
-                            units.push(pool[p]);
-                            p++;
-                        }
-                        const lessonTasks = planLessonTasks(units);
-                        lessonTasks.forEach(t => {
-                            day.tasks.push(t);
-                            const n = t.sourceName.replace(/^\d+\.\s*/, '');
-                            if (!weekNames.includes(n)) weekNames.push(n);
-                        });
-                        day.tasks.push({ label: 'Notes & words: write 3–5 key points in Notes and add 5+ new words or phrases to Vocabulary', sourceName: 'Notes & Vocab', key: `nv|${units[0].lessonId}` });
-                        day.tasks.push(fc("Flashcards: review today's due cards (5–10 min)"));
-                    } else {
-                        day.tasks.push({ label: 'Buffer / free review: finish anything unfinished, or redo the exercises you found hardest', sourceName: 'Review', key: `free|${dk}` });
-                        day.tasks.push(fc("Flashcards: review today's due cards (5–10 min)"));
-                    }
-                    if (finishIdx < 0 && p >= pool.length) finishIdx = idx;
-                } else if (wd === 6) {
-                    const topics = weekNames.length ? weekNames.join(', ') : "this week's lessons";
-                    day.tasks.push({ label: `Your own exercises: write 5–8 gap-fill or translation sentences and a short dialogue using this week's topics (${topics})`, sourceName: 'Own practice', key: `sat-own|${dk}` });
-                    day.tasks.push({ label: 'Redo the exercises you got wrong this week (about 15 min)', sourceName: 'Review', key: `sat-redo|${dk}` });
-                    day.tasks.push(fc("Flashcards: review this week's new words"));
+        // Layout for a chosen finish date: lessons are spread evenly over the available weekdays,
+        // days off (offSet) get no tasks. leftover > 0 means there are not enough weekdays at this pace.
+        function planLayoutDated(pool, startIdx, endIdx, offSet, cap) {
+            const groups = planPackGroups(pool, cap);
+            const lessonDays = [];
+            for (let idx = startIdx; idx <= endIdx; idx++) {
+                const wd = planDayDate(idx).getDay();
+                if (!offSet.has(idx) && wd >= 1 && wd <= 5) lessonDays.push(idx);
+            }
+            const n = groups.length;
+            const m = lessonDays.length;
+            if (n > m) return { days: [], leftover: n - m, groups: n, lessonDays: m };
+            const assigned = new Map();
+            groups.forEach((gr, k) => assigned.set(lessonDays[Math.floor(k * m / n)], gr));
+            const days = [];
+            const ctx = { weekNames: [], freeLabel: 'Review day: redo the exercises you found hardest, or catch up on anything unfinished' };
+            for (let idx = startIdx; idx <= endIdx; idx++) {
+                const day = { day: planDayLabel(idx), tasks: [] };
+                if (planDayDate(idx).getDay() === 1) ctx.weekNames = [];
+                if (offSet.has(idx)) {
+                    day.rest = true;
+                    day.restNote = 'Day off: no tasks, just recharge';
                 } else {
-                    day.tasks.push({ label: 'Watch 10–15 min of a movie or series in English (English subtitles). Pause, note 3 phrases and add them to Vocabulary', sourceName: 'Watch', key: `sun-watch|${dk}` });
-                    day.tasks.push(fc('Flashcards: easy review (5–10 min)'));
+                    planFillDay(day, idx, assigned.get(idx) || null, ctx);
                 }
                 days.push(day);
             }
-            return { days, leftover: pool.length - p, finishIdx };
+            return { days, leftover: 0, groups: n, lessonDays: m };
         }
 
         function planCelebrationTask() {
@@ -1764,6 +1852,8 @@
                 const end = w.start + w.days.length - 1;
                 const names = [];
                 let hasCp = false;
+                const allRest = w.days.every(d => d.rest && d.tasks.length === 0);
+                const someRest = w.days.some(d => d.rest && d.tasks.length === 0);
                 w.days.forEach(d => d.tasks.forEach(t => {
                     if (t.key && t.key.indexOf('cp|') === 0) hasCp = true;
                     if (t.ref) {
@@ -1771,7 +1861,9 @@
                         if (!names.includes(n)) names.push(n);
                     }
                 }));
-                let title = names.length === 0
+                let title = allRest
+                    ? 'Days off'
+                    : names.length === 0
                     ? 'Buffer week: catch-up & final review'
                     : (names.length <= 3 ? names.join(' + ') : names.slice(0, 3).join(' + ') + ' + more');
                 if (hasCp && names.length) title += ' • Checkpoint';
@@ -1782,9 +1874,11 @@
                     title,
                     focus: history
                         ? 'Completed lessons from this week.'
-                        : (names.length === 0
+                        : (allRest
+                            ? 'A full week off: no tasks are planned.'
+                            : names.length === 0
                             ? 'Use these days to catch up on anything unfinished and to revise. Flashcards every day.'
-                            : 'Mon–Fri: lesson → notes & words → flashcards • Sat: your own exercises • Sun: watch & relax' + (hasCp ? ' • one weekday is a Checkpoint.' : '.')),
+                            : 'Mon–Fri: lesson → notes & words → flashcards • Sat: your own exercises • Sun: watch & relax' + (hasCp ? ' • one weekday is a Checkpoint' : '') + (someRest ? ' • days off are skipped.' : '.')),
                     badgeColor: badges[i % badges.length],
                     days: w.days
                 };
@@ -3802,6 +3896,40 @@
             return Math.round((t - PLAN_START) / 86400000);
         }
 
+        function planTotalDays() {
+            return getPlanDaysFlat().length;
+        }
+
+        // 'YYYY-MM-DD' -> plan day index (NaN if invalid)
+        function planIdxFromKey(key) {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
+            if (!m) return NaN;
+            return Math.round((new Date(+m[1], +m[2] - 1, +m[3]) - PLAN_START) / 86400000);
+        }
+
+        function getPlanSettings() {
+            const s = state.planSettings || {};
+            return {
+                endDate: s.endDate || planDateKey(planTotalDays() - 1),
+                offWeekdays: Array.isArray(s.offWeekdays) ? s.offWeekdays.slice() : [],
+                offRanges: Array.isArray(s.offRanges) ? s.offRanges.map(r => ({ from: r.from, to: r.to })) : []
+            };
+        }
+
+        function planOffSet(settings, fromIdx, toIdx) {
+            const off = new Set();
+            for (let i = Math.max(fromIdx, 0); i <= toIdx; i++) {
+                if (settings.offWeekdays.includes(planDayDate(i).getDay())) off.add(i);
+            }
+            settings.offRanges.forEach(r => {
+                const a = planIdxFromKey(r.from);
+                const b = planIdxFromKey(r.to);
+                if (isNaN(a) || isNaN(b)) return;
+                for (let i = Math.max(a, fromIdx, 0); i <= Math.min(b, toIdx); i++) off.add(i);
+            });
+            return off;
+        }
+
         function findPlanLesson(u) {
             const list = u.type === 'course' ? state.courses : state.workbooks;
             const parent = list.find(x => x.id === u.parentId);
@@ -3820,7 +3948,7 @@
         }
 
         function countOverdueLessons() {
-            const todayIdx = Math.min(getTodayPlanIdx(), PLAN_DAYS);
+            const todayIdx = Math.min(getTodayPlanIdx(), planTotalDays());
             if (todayIdx <= 0) return 0;
             const days = getPlanDaysFlat();
             let count = 0;
@@ -3845,7 +3973,7 @@
             const todayIdx = getTodayPlanIdx();
             const overdue = countOverdueLessons();
             const custom = isPlanCustom();
-            const endLabel = planShortDate(PLAN_DAYS - 1);
+            const endLabel = planShortDate(planTotalDays() - 1);
 
             if (restoreBtn) {
                 restoreBtn.classList.toggle('hidden', !custom);
@@ -3857,7 +3985,7 @@
                 titleEl.textContent = `The plan starts on ${planShortDate(0)}`;
                 descEl.textContent = 'Nothing to reschedule yet.';
                 canReschedule = false;
-            } else if (todayIdx >= PLAN_DAYS) {
+            } else if (todayIdx >= planTotalDays()) {
                 titleEl.textContent = 'The plan period has ended';
                 descEl.textContent = `Rescheduling is available only between ${planShortDate(0)} and ${endLabel}.`;
                 canReschedule = false;
@@ -3879,21 +4007,46 @@
             }
         }
 
-        function buildRescheduledPlan() {
+        // Everything that is still to do, in roadmap order
+        function planRemainingPool() {
+            const checks = state.planChecks || {};
+            const isCpDone = it => [1, 2, 3].every(n => checks[`cp|${it.id}|${n}`]);
+            const isUnitDone = u => { const l = findPlanLesson(u); return !!(l && l.completed); };
+            return planSequence().filter(it => it.kind === 'cp' ? !isCpDone(it) : !isUnitDone(it));
+        }
+
+        // Smallest daily load (cap) at which the pool fits between startIdx and endIdx
+        function planFitLayout(pool, startIdx, endIdx, offSet) {
+            let cap = PLAN_BASE_CAP;
+            let res = planLayoutDated(pool, startIdx, endIdx, offSet, cap);
+            while (res.leftover > 0 && cap < 200) {
+                cap++;
+                res = planLayoutDated(pool, startIdx, endIdx, offSet, cap);
+            }
+            return { res, cap };
+        }
+
+        function buildRescheduledPlan(settings) {
+            settings = settings || getPlanSettings();
             const todayIdx = getTodayPlanIdx();
+            const startIdx = Math.max(todayIdx, 0);
+            const endIdx = planIdxFromKey(settings.endDate);
             const seq = planSequence();
             const unitKey = u => `${u.type}|${u.parentId}|${u.lessonId}`;
             const isUnitDone = u => { const l = findPlanLesson(u); return !!(l && l.completed); };
             const checks = state.planChecks || {};
-            const isCpDone = it => [1, 2, 3].every(n => checks[`cp|${it.id}|${n}`]);
 
             const oldDays = getPlanDaysFlat();
             const days = [];
             const placed = new Set();
 
-            // History: keep only what was really completed
-            for (let i = 0; i < todayIdx && i < PLAN_DAYS; i++) {
+            // History: keep only what was really completed (and earlier days off)
+            for (let i = 0; i < startIdx; i++) {
                 const old = oldDays[i];
+                if (old && old.rest && old.tasks.length === 0) {
+                    days.push({ day: planDayLabel(i), tasks: [], rest: true, restNote: old.restNote });
+                    continue;
+                }
                 const units = [];
                 const keyed = [];
                 (old ? old.tasks : []).forEach(t => {
@@ -3911,19 +4064,155 @@
             // Lessons finished ahead of schedule are recorded on today
             const ahead = seq.filter(it => it.kind === 'unit' && isUnitDone(it) && !placed.has(unitKey(it)));
 
-            // Everything unfinished is laid out again from today onwards
-            const pool = seq.filter(it => it.kind === 'cp' ? !isCpDone(it) : !isUnitDone(it));
-            let cap = PLAN_BASE_CAP;
-            let res = planLayout(pool, todayIdx, PLAN_DAYS, cap);
-            while (res.leftover > 0 && cap < 200) {
-                cap++;
-                res = planLayout(pool, todayIdx, PLAN_DAYS, cap);
+            // Everything unfinished is laid out again from today up to the chosen finish date
+            const pool = planRemainingPool();
+            const offSet = planOffSet(settings, startIdx, endIdx);
+            const fit = planFitLayout(pool, startIdx, endIdx, offSet);
+            fit.res.days.forEach(d => days.push(d));
+            if (ahead.length) {
+                days[startIdx].tasks = planLessonTasks(ahead).concat(days[startIdx].tasks);
             }
-            res.days.forEach(d => days.push(d));
-            if (ahead.length) days[todayIdx].tasks = planLessonTasks(ahead).concat(days[todayIdx].tasks);
-            days[PLAN_DAYS - 1].tasks.push(planCelebrationTask());
+            const last = days[days.length - 1];
+            last.tasks.push(planCelebrationTask());
+            delete last.rest;
 
-            return { stages: planBuildStages(days, todayIdx), cap };
+            return { stages: planBuildStages(days, startIdx), cap: fit.cap, groups: fit.res.groups, lessonDays: fit.res.lessonDays };
+        }
+
+        // Live feedback for the Plan settings panel (does not change anything)
+        function planSettingsPreview(settings) {
+            const todayIdx = Math.max(getTodayPlanIdx(), 0);
+            const endIdx = planIdxFromKey(settings.endDate);
+            if (isNaN(endIdx)) return { level: 'error', text: 'Pick a finish date.' };
+            if (endIdx < todayIdx) return { level: 'error', text: 'The finish date has to be today or later.' };
+            if (endIdx - todayIdx > 900) return { level: 'error', text: 'That is too far away: choose a date within about two years.' };
+            const pool = planRemainingPool();
+            if (pool.length === 0) return { level: 'ok', text: 'Everything is already done 🎉' };
+            const offSet = planOffSet(settings, todayIdx, endIdx);
+            const fit = planFitLayout(pool, todayIdx, endIdx, offSet);
+            const total = endIdx - todayIdx + 1;
+            const studyDays = total - offSet.size;
+            if (fit.res.leftover > 0) {
+                return { level: 'error', text: `Not enough time: only ${fit.res.lessonDays} weekdays are free before ${planShortDate(endIdx)}, but the remaining lessons need at least ${fit.res.groups} study days, even with very long days. Choose a later date or remove some days off.` };
+            }
+            const spare = fit.res.lessonDays - fit.res.groups;
+            const offText = offSet.size ? ` ${offSet.size} day${offSet.size === 1 ? '' : 's'} off.` : '';
+            if (fit.cap <= PLAN_BASE_CAP) {
+                return { level: 'ok', text: `Comfortable: ${fit.res.groups} lesson days spread over ${fit.res.lessonDays} free weekdays (${spare} lighter review days), ${studyDays} study days in total.${offText}` };
+            }
+            if (fit.cap <= 45) {
+                return { level: 'warn', text: `A bit tight: lessons will take up to about ${fit.cap} minutes a day (plus notes and flashcards).${offText}` };
+            }
+            return { level: 'bad', text: `Very tight: lessons will take up to about ${fit.cap} minutes a day (plus notes and flashcards). Consider a later date or fewer days off.${offText}` };
+        }
+
+        // ---- Plan settings panel (draft is applied only with "Rebuild plan")
+        let planDraft = null;
+        const PLAN_WEEKDAY_CHIPS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
+
+        function planDraftInit() {
+            planDraft = getPlanSettings();
+        }
+
+        function renderPlanSettings(light) {
+            if (!planDraft) planDraftInit();
+            const todayKey = planDateKey(Math.max(getTodayPlanIdx(), 0));
+            const endInput = document.getElementById('plan-end-input');
+            const fromInput = document.getElementById('plan-range-from');
+            const toInput = document.getElementById('plan-range-to');
+            if (!light) {
+                if (endInput) { endInput.min = todayKey; endInput.value = planDraft.endDate; }
+                if (fromInput) { fromInput.min = todayKey; if (!fromInput.value) fromInput.value = todayKey; }
+                if (toInput) { toInput.min = todayKey; if (!toInput.value) toInput.value = todayKey; }
+                const chips = document.getElementById('plan-off-weekdays');
+                if (chips) {
+                    chips.innerHTML = PLAN_WEEKDAY_CHIPS.map(([d, name]) => {
+                        const on = planDraft.offWeekdays.includes(d);
+                        return `<button type="button" onclick="planDraftToggleWeekday(${d})" class="px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${on ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-cream border-slate-200 text-slate-600 hover:border-navy'}" aria-pressed="${on}">${name}</button>`;
+                    }).join('');
+                }
+                const list = document.getElementById('plan-off-ranges');
+                if (list) {
+                    list.innerHTML = planDraft.offRanges.length === 0
+                        ? '<span class="text-xs text-slate-400">None yet</span>'
+                        : planDraft.offRanges.map((r, i) => {
+                            const a = planIdxFromKey(r.from), b = planIdxFromKey(r.to);
+                            const label = isNaN(a) || isNaN(b) ? `${r.from} – ${r.to}` : (a === b ? planShortDate(a) : `${planShortDate(a)} – ${planShortDate(b)}`);
+                            return `<span class="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">${escapeHtml(label)}<button type="button" onclick="planDraftRemoveRange(${i})" class="w-5 h-5 rounded-full hover:bg-amber-200 leading-none" title="Remove" aria-label="Remove">×</button></span>`;
+                        }).join('');
+                }
+            }
+            const previewEl = document.getElementById('plan-settings-preview');
+            if (previewEl) {
+                const p = planSettingsPreview(planDraft);
+                previewEl.textContent = p.text;
+                previewEl.className = 'text-xs sm:text-sm font-semibold rounded-xl px-3 py-2 ' + (p.level === 'ok' ? 'bg-emerald-light text-emerald' : (p.level === 'warn' ? 'bg-amber-100 text-amber-900' : 'bg-rose-50 text-rose-700'));
+            }
+        }
+
+        function planDraftSetEnd(value) {
+            planDraft.endDate = value;
+            renderPlanSettings(true);
+        }
+
+        function planDraftToggleWeekday(d) {
+            const i = planDraft.offWeekdays.indexOf(d);
+            if (i >= 0) planDraft.offWeekdays.splice(i, 1); else planDraft.offWeekdays.push(d);
+            renderPlanSettings();
+        }
+
+        function planDraftAddRange() {
+            const from = document.getElementById('plan-range-from').value;
+            const to = document.getElementById('plan-range-to').value || from;
+            const a = planIdxFromKey(from);
+            const b = planIdxFromKey(to);
+            if (isNaN(a) || isNaN(b)) { showToast('Pick the first and the last day off', 'error'); return; }
+            if (b < a) { showToast('The last day off cannot be before the first', 'error'); return; }
+            planDraft.offRanges.push({ from, to });
+            planDraft.offRanges.sort((x, y) => (x.from < y.from ? -1 : 1));
+            renderPlanSettings();
+        }
+
+        function planDraftRemoveRange(i) {
+            planDraft.offRanges.splice(i, 1);
+            renderPlanSettings();
+        }
+
+        function planDraftReset() {
+            planDraftInit();
+            const fromInput = document.getElementById('plan-range-from');
+            const toInput = document.getElementById('plan-range-to');
+            if (fromInput) fromInput.value = '';
+            if (toInput) toInput.value = '';
+            renderPlanSettings();
+            showToast('Settings reset to what is currently applied');
+        }
+
+        function applyPlanSettings() {
+            const todayIdx = getTodayPlanIdx();
+            if (todayIdx < 0) { showToast(`The plan starts on ${planShortDate(0)}`, 'error'); return; }
+            const settings = JSON.parse(JSON.stringify(planDraft));
+            const prev = planSettingsPreview(settings);
+            if (prev.level === 'error') { showToast(prev.text, 'error'); return; }
+            const endIdx = planIdxFromKey(settings.endDate);
+            openConfirm({
+                title: 'Rebuild the plan?',
+                desc: `Your remaining lessons will be laid out again from today until ${planShortDate(endIdx)}, skipping your days off. ${prev.text} Everything you have completed stays where it is, and you can restore the original plan at any time.`,
+                confirmLabel: 'Rebuild plan',
+                tone: 'navy',
+                onConfirm: () => {
+                    const res = buildRescheduledPlan(settings);
+                    state.customPlan = res.stages;
+                    state.customPlanVersion = PLAN_VERSION;
+                    state.planSettings = settings;
+                    state.rescheduledOn = planDayLabel(Math.max(todayIdx, 0));
+                    saveState();
+                    planDraftInit();
+                    renderPlan();
+                    renderPlanSettings();
+                    showToast(`Plan rebuilt until ${planShortDate(endIdx)}`);
+                }
+            });
         }
 
         function openConfirm({ title, desc, confirmLabel, tone, onConfirm }) {
@@ -3959,18 +4248,22 @@
         function confirmReschedule() {
             const todayIdx = getTodayPlanIdx();
             if (todayIdx < 0) { showToast(`The plan starts on ${planShortDate(0)}`, 'error'); return; }
-            if (todayIdx >= PLAN_DAYS) { showToast('The plan period has ended', 'error'); return; }
+            if (todayIdx >= planTotalDays()) { showToast('The plan period has ended', 'error'); return; }
             const overdue = countOverdueLessons();
             if (overdue === 0) { showToast("Nothing is overdue — you're on track!"); return; }
 
-            const daysLeft = PLAN_DAYS - todayIdx;
+            const settings = getPlanSettings();
+            const endIdx = planIdxFromKey(settings.endDate);
+            const daysLeft = endIdx - todayIdx + 1;
+            const check = planSettingsPreview(settings);
+            if (check.level === 'error') { showToast(check.text, 'error'); return; }
             openConfirm({
                 title: 'Reschedule unfinished lessons?',
-                desc: `${overdue} unfinished lesson${overdue === 1 ? '' : 's'} from earlier days will be carried forward and spread over the remaining ${daysLeft} day${daysLeft === 1 ? '' : 's'} (today through ${planShortDate(PLAN_DAYS - 1)}). Everything you have completed stays where it is, and you can restore the original plan at any time.`,
+                desc: `${overdue} unfinished lesson${overdue === 1 ? '' : 's'} from earlier days will be carried forward and spread over the remaining ${daysLeft} day${daysLeft === 1 ? '' : 's'} (today through ${planShortDate(endIdx)}), skipping your days off. Everything you have completed stays where it is, and you can restore the original plan at any time.`,
                 confirmLabel: 'Yes, reschedule',
                 tone: 'navy',
                 onConfirm: () => {
-                    const res = buildRescheduledPlan();
+                    const res = buildRescheduledPlan(settings);
                     state.customPlan = res.stages;
                     state.customPlanVersion = PLAN_VERSION;
                     state.rescheduledOn = planDayLabel(todayIdx);
@@ -3993,8 +4286,11 @@
                     delete state.customPlan;
                     delete state.customPlanVersion;
                     delete state.rescheduledOn;
+                    delete state.planSettings;
                     saveState();
+                    planDraftInit();
                     renderPlan();
+                    renderPlanSettings();
                     showToast('Original plan restored');
                 }
             });
@@ -4011,13 +4307,13 @@
         function updatePlanHeader() {
             const stages = getPlanStages();
             const days = getPlanDaysFlat();
-            const endLabel = planShortDate(PLAN_DAYS - 1);
+            const endLabel = planShortDate(planTotalDays() - 1);
             const setText = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
 
-            setText('plan-range-badge', `Unbroken Sequential Roadmap • Study Every Day • ${planShortDate(0)} – ${endLabel}`);
+            setText('plan-range-badge', `Unbroken Sequential Roadmap • ${planShortDate(0)} – ${endLabel}`);
             setText('plan-title', `Study Plan to ${endLabel}`);
             setText('plan-tab-label', `Study Plan to ${endLabel}`);
-            setText('plan-intro', `Everything starts from zero on <strong>Monday, ${planShortDate(0)}</strong>. Each course and workbook is completed <strong>100% uninterrupted from start to finish</strong> before moving to the next one. You study <strong>every day until ${endLabel}</strong>, about <strong>40–50 minutes a day</strong>: a lesson with its video and exercises, then notes and new words, then a quick flashcard review. The last days are a buffer for catching up.`);
+            setText('plan-intro', `Everything starts from zero on <strong>Monday, ${planShortDate(0)}</strong>. Each course and workbook is completed <strong>100% uninterrupted from start to finish</strong> before moving to the next one. You study <strong>every day until ${endLabel}</strong> (except the days off you set in <em>Plan settings</em>), about <strong>40–50 minutes a day</strong>: a lesson with its video and exercises, then notes and new words, then a quick flashcard review. The last days are a buffer for catching up.`);
 
             const range = (match) => {
                 let first = -1, last = -1;
@@ -4068,13 +4364,26 @@
                 const isNext = stageOffset > todayIdx && stageOffset <= todayIdx + 7;
                 const defaultOpen = containsToday || isNext ||
                     (todayIdx < 0 && stageIdx === 0) ||
-                    (todayIdx >= PLAN_DAYS && stageIdx === stages.length - 1);
+                    (todayIdx >= planTotalDays() && stageIdx === stages.length - 1);
                 const isOpen = planOpenState[stage.id] !== undefined ? planOpenState[stage.id] : defaultOpen;
 
                 planRendered[stage.id] = isOpen;
                 const daysHtml = !isOpen ? '' : stage.days.map((dayObj, dayIdx) => {
                     const isToday = (stageOffset + dayIdx) === todayIdx;
                     const dayText = dayObj.day + (isToday ? ' • Today' : '');
+                    if (dayObj.rest && dayObj.tasks.length === 0) {
+                        return `
+                            <div class="bg-amber-50/70 rounded-2xl p-3.5 sm:p-4 border border-dashed ${isToday ? 'border-terracotta' : 'border-amber-300/80'} flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4">
+                                <div class="sm:w-36 shrink-0">
+                                    <span class="inline-block px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">${escapeHtml(dayText)}</span>
+                                </div>
+                                <div class="flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-amber-900">
+                                    <i data-lucide="coffee" class="w-4 h-4 text-amber-600 shrink-0"></i>
+                                    <span>${escapeHtml(dayObj.restNote || 'Day off')}</span>
+                                </div>
+                            </div>
+                        `;
+                    }
                     return `
                         <div class="bg-white rounded-2xl p-3.5 sm:p-4 border ${isToday ? 'border-terracotta ring-2 ring-terracotta/20' : 'border-slate-200/70'} flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4">
                             <div class="sm:w-36 shrink-0">
@@ -4118,7 +4427,7 @@
                                 <span class="px-3 py-1 rounded-full text-xs font-extrabold ${stage.badgeColor}">${escapeHtml(stage.period)}</span>
                                 <span class="inline-flex items-center gap-2">
                                     <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${stageComplete ? 'bg-emerald text-white' : 'bg-white text-navy border border-slate-200'}">
-                                        ${stageComplete ? '<i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Week Completed' : `${stageTasksDone} / ${stageTasksTotal} milestones`}
+                                        ${stageComplete ? '<i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Week Completed' : stageTasksTotal === 0 ? 'Days off' : `${stageTasksDone} / ${stageTasksTotal} milestones`}
                                     </span>
                                     <i data-lucide="chevron-down" class="plan-chev w-4 h-4 text-slate-400"></i>
                                 </span>
@@ -4137,6 +4446,7 @@
 
             updatePlanActions();
             updatePlanHeader();
+            if (!planDraft) { planDraftInit(); renderPlanSettings(); } else { renderPlanSettings(true); }
             if (progressTextEl) {
                 const pct = totalAllTasks === 0 ? 0 : Math.round((doneAllTasks / totalAllTasks) * 100);
                 progressTextEl.textContent = `${doneAllTasks} / ${totalAllTasks} milestones (${pct}%)`;
